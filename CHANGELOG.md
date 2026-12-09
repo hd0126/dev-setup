@@ -10,6 +10,22 @@
 [BACKLOG.md](BACKLOG.md)에 있습니다.
 
 ### Fixed (설치 후 실제 PC에서 발견)
+- **winget이 종료 시 크래시해 설치 성공을 전부 FAILED로 표시하던 문제 (Windows)** — 일부 PC
+  (Windows Insider 26300 + winget 1.29/1.30)에서 winget은 작업을 정상으로 끝낸 뒤 종료하면서
+  `0xC0000409`로 크래시한다(`winget --version`조차). 그래서 Node·Git 등이 실제로는 설치됐는데
+  FAILED로 집계되고, 불필요한 user-scope 재시도와 이슈 리포트가 생겼다. 이제 이 코드를 받으면
+  winget 진단 로그(`DiagOutputDir`)에서 실제 결과를 읽는다 — `Terminating context: 0x...`가
+  있으면 그 코드, 없고 `Leaf command succeeded`면 성공. 설치 여부 확인(`export`/`list`)도 같은
+  방식이라 이미 설치된 패키지를 다시 설치하지 않는다. 크래시가 감지되면 한 줄 안내를 출력한다.
+- **회사망(HTTPS 검사)에서 uv Python 다운로드가 실패하던 문제 (Windows)** — uv는 기본적으로
+  자체 내장 인증서만 믿어 `invalid peer certificate: UnknownIssuer`로 실패했고, 그 결과
+  `python`이 스토어 스텁으로 남았다. 인증서 오류면 Windows 인증서 저장소를 쓰도록
+  (`UV_SYSTEM_CERTS`, 구버전 uv는 `UV_NATIVE_TLS`) 재시도하고, 성공하면 그 변수를 사용자
+  환경 변수로 저장해 이후 uv 사용도 동작하게 한다.
+- **codex 네이티브 설치가 "파일이 다른 프로세스에서 사용 중"으로 실패하던 문제 (Windows)** — 방금
+  받은 exe를 백신이 검사하는 동안 설치기의 `Move-Item`이 실패한다. 이 오류(언어와 무관한
+  `MoveFileInfoItemIOError`로 판별)면 5초·10초 기다렸다 최대 2회 재실행한다(설치기가 미완성
+  release를 감지해 재설치). 3개 네이티브 도구 공통.
 - **설치 직후 새 터미널에서 `ll`·fd 연동이 사라질 수 있던 문제** — 설치 전에 열려 있던 셸
   (이 앱의 셸, 이미 열린 VS Code 터미널 등)은 PATH가 옛날 그대로라, 그 셸이 프로필 캐시를 다시
   만들면 새로 설치된 eza·fd를 "없음"으로 기록했다. 이후 모든 새 터미널이 그 캐시를 믿어 캐시를

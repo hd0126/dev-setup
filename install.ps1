@@ -107,6 +107,51 @@ function Add-UserPath {
     return $changed
 }
 
+# ── winget 종료 크래시(0xC0000409) 대응 ──────────────────
+# 일부 PC(예: Windows Insider 26300 + winget 1.29.380)에서 winget 은 작업을 정상으로.
+# 끝낸 뒤 프로세스 종료 시점에 STATUS_STACK_BUFFER_OVERRUN(0xC0000409) 으로 크래시한다.
+# `winget --version` 조차 그렇다. 그러면 설치가 성공했는데도 exit code 만 보고 FAILED 로.
+# 판정하게 된다. 이 코드를 받으면 winget 자신의 진단 로그로 실제 결과를 확인한다:
+#   성공  -> "Leaf command succeeded"
+#   실패  -> "Terminating context: 0x8a150014 ..." (진짜 winget 결과 코드)
+$script:WingetCrashExit = -1073740791   # 0xC0000409
+$script:WingetCrashSeen = $false
+
+function Resolve-WingetCrashExit {
+    param([datetime]$Since, [int]$Fallback)
+    $dir = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir'
+    try {
+        # winget 프로세스 하나가 로그 파일 하나를 만든다. 호출 직후 처음 생긴 로그가 이 호출의 것.
+        $log = Get-ChildItem -LiteralPath $dir -Filter 'WinGet-*.log' -ErrorAction Stop |
+               Where-Object { $_.CreationTime -ge $Since.AddSeconds(-1) } |
+               Sort-Object CreationTime | Select-Object -First 1
+        if (-not $log) { return $Fallback }
+        $lines = Get-Content -LiteralPath $log.FullName -ErrorAction Stop
+        $term = $lines | Select-String -Pattern 'Terminating context: 0x([0-9A-Fa-f]{8})' | Select-Object -Last 1
+        if ($term) {
+            $u = [Convert]::ToInt64($term.Matches[0].Groups[1].Value, 16)
+            if ($u -gt [int]::MaxValue) { $u -= 4294967296 }
+            return [int]$u
+        }
+        if ($lines | Select-String -SimpleMatch 'Leaf command succeeded' -Quiet) { return 0 }
+    } catch {}
+    return $Fallback
+}
+
+# winget 을 실행하고 실제 결과 코드(Exit)와 출력(Output)을 돌려준다.
+# 고급 함수가 아니라 $args 를 쓰는 이유: `--id` 같은 인자를 PowerShell 매개변수로.
+# 해석하지 않고 winget 에 그대로 넘기기 위해서다.
+function Invoke-Winget {
+    $since = Get-Date
+    $out   = winget @args 2>&1 | Out-String
+    $exit  = $LASTEXITCODE
+    if ($exit -eq $script:WingetCrashExit) {
+        $script:WingetCrashSeen = $true
+        $exit = Resolve-WingetCrashExit -Since $since -Fallback $exit
+    }
+    return [pscustomobject]@{ Exit = $exit; Output = $out }
+}
+
 # Remove an npm-installed copy of a tool that now has a native install (claude, codex).
 # Which copy runs depends on PATH order, and that order differs between contexts: for
 # Claude Code this script appends ~\.local\bin to the END of the user PATH (unless the uv
@@ -466,8 +511,8 @@ if (-not $DryRun -and $wingetList.Count -gt 0) {
     Write-Host "Checking what is already installed (one winget scan, can take a minute)..." -ForegroundColor DarkGray
     $expFile = Join-Path $env:TEMP "devsetup-winget-export-$PID.json"
     try {
-        winget export -o $expFile --accept-source-agreements 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0 -and (Test-Path $expFile)) {
+        $expRes = Invoke-Winget export -o $expFile --accept-source-agreements
+        if ($expRes.Exit -eq 0 -and (Test-Path $expFile)) {
             $exp = Get-Content $expFile -Raw -Encoding UTF8 | ConvertFrom-Json
             $scan = @{}
             foreach ($src in @($exp.Sources)) {
@@ -503,8 +548,9 @@ foreach ($pkg in $wingetList) {
         $alreadyInstalled = $installedIds.ContainsKey($pkg.Id)
         $isStoreManaged   = $alreadyInstalled -and ($installedIds[$pkg.Id] -eq 'msstore')
     } else {
-        $listOut = winget list --id $pkg.Id --exact --accept-source-agreements 2>&1 | Out-String
-        $alreadyInstalled = ($LASTEXITCODE -eq 0)
+        $listRes = Invoke-Winget list --id $pkg.Id --exact --accept-source-agreements
+        $listOut = $listRes.Output
+        $alreadyInstalled = ($listRes.Exit -eq 0)
         $isStoreManaged   = $alreadyInstalled -and ($listOut -match 'msstore|Microsoft Store')
     }
 
@@ -515,11 +561,10 @@ foreach ($pkg in $wingetList) {
     }
 
     if ($alreadyInstalled) {
-        winget upgrade $pkg.Id --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+        $exit = (Invoke-Winget upgrade $pkg.Id --silent --accept-package-agreements --accept-source-agreements).Exit
     } else {
-        winget install $pkg.Id --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+        $exit = (Invoke-Winget install $pkg.Id --silent --accept-package-agreements --accept-source-agreements).Exit
     }
-    $exit = $LASTEXITCODE
 
     # Retry a failed fresh install with user scope. Machine-scope installs can
     # fail with access-denied (exit 5) or crash the installer with an access
@@ -527,8 +572,7 @@ foreach ($pkg in $wingetList) {
     # blocks the elevated installer; user scope needs no elevation.
     if (-not $alreadyInstalled -and $exit -ne 0 -and $exit -ne -1978335189) {
         Write-Host " retry (user scope)..." -ForegroundColor DarkGray -NoNewline
-        winget install $pkg.Id --scope user --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
-        $exit = $LASTEXITCODE
+        $exit = (Invoke-Winget install $pkg.Id --scope user --silent --accept-package-agreements --accept-source-agreements).Exit
     }
     if ($exit -eq 0) {
         if ($alreadyInstalled) { Write-Host " [UPGRADED]"  -ForegroundColor Green }
@@ -545,6 +589,7 @@ foreach ($pkg in $wingetList) {
         $reason = switch ($exit) {
             1603        { "installer conflict (exit 1603)" }
             -1073741819 { "installer crashed (0xC0000005 access violation - often antivirus or a broken VC++ runtime)" }
+            -1073740791 { "winget crashed on exit (0xC0000409) and its log could not confirm the result" }
             5           { "access denied (exit 5 - try running this script once as Administrator)" }
             default     { "exit $exit ($hex)" }
         }
@@ -557,6 +602,12 @@ foreach ($pkg in $wingetList) {
             $failedPkgs += "$($pkg.Name) ($reason)"
         }
     }
+}
+
+if ($script:WingetCrashSeen) {
+    Write-Host "Note: winget on this PC crashes when it exits (0xC0000409), even after finishing its work." -ForegroundColor DarkGray
+    Write-Host "      Results above were checked against winget's own log. Updating 'App Installer'" -ForegroundColor DarkGray
+    Write-Host "      in Microsoft Store may fix the crash." -ForegroundColor DarkGray
 }
 
 # Refresh PATH
@@ -671,14 +722,44 @@ if ($uvPkg -and $uvPkg.On) {
             Write-Host " [OK - existing Python kept: $($realPy.Source)]" -ForegroundColor Green
             Write-Host "  To switch to the latest later:  uv python install --default" -ForegroundColor DarkGray
         } else {
-            $withDefault = $true
-            $pyOut = & $uvCmd.Source python install --default 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0) {
-                # 구버전 uv 등 --default 를 못 쓰는 환경: 버전 명령만 만드는 기본 설치로 폴백.
-                $withDefault = $false
-                $pyOut = & $uvCmd.Source python install 2>&1 | Out-String
+            $uvExe = $uvCmd.Source
+            $certPattern = 'invalid peer certificate|UnknownIssuer|certificate verify failed|self.signed certificate|unable to get local issuer'
+            $tryPython = {
+                $wd = $true
+                $o  = & $uvExe python install --default 2>&1 | Out-String
+                $e  = $LASTEXITCODE
+                if ($e -ne 0 -and $o -notmatch $certPattern) {
+                    # 구버전 uv 등 --default 를 못 쓰는 환경: 버전 명령만 만드는 기본 설치로 폴백.
+                    # (인증서 오류면 폴백도 똑같이 실패하므로 건너뛴다.)
+                    $wd = $false
+                    $o  = & $uvExe python install 2>&1 | Out-String
+                    $e  = $LASTEXITCODE
+                }
+                @{ Exit = $e; Out = $o; WithDefault = $wd }
             }
-            if ($LASTEXITCODE -eq 0) {
+            $py = & $tryPython
+
+            # 회사망 SSL 검사(사내 루트 인증서) 환경: uv 는 기본적으로 자체 내장 인증서 목록만.
+            # 믿어서 "invalid peer certificate: UnknownIssuer" 로 다운로드가 실패한다.
+            # 사내 인증서가 들어 있는 Windows 인증서 저장소를 쓰도록 재시도한다.
+            # 새 uv 는 UV_SYSTEM_CERTS, 구버전 uv 는 UV_NATIVE_TLS 만 안다.
+            $certVar = $null
+            if ($py.Exit -ne 0 -and $py.Out -match $certPattern) {
+                Write-Host " retry (Windows certificate store)..." -ForegroundColor DarkGray -NoNewline
+                foreach ($v in @('UV_SYSTEM_CERTS', 'UV_NATIVE_TLS')) {
+                    Set-Item -Path "Env:$v" -Value '1'
+                    $py = & $tryPython
+                    if ($py.Exit -eq 0) { $certVar = $v; break }
+                    Remove-Item -Path "Env:$v" -ErrorAction SilentlyContinue
+                    if ($py.Out -notmatch $certPattern) { break }
+                }
+                if ($certVar) {
+                    # 이후 uv 사용(uv pip, uv tool, 새 Python 다운로드)도 같은 문제를 겪으므로 저장한다.
+                    [Environment]::SetEnvironmentVariable($certVar, '1', 'User')
+                }
+            }
+            $pyOut = $py.Out; $withDefault = $py.WithDefault
+            if ($py.Exit -eq 0) {
                 Add-UserPath $localBin -BeforeStoreAliases | Out-Null
                 $pyExe = Join-Path $localBin 'python.exe'
                 $pyVer = if (Test-Path $pyExe) { (& $pyExe --version 2>&1 | Out-String).Trim() } else { '' }
@@ -688,12 +769,19 @@ if ($uvPkg -and $uvPkg.On) {
                     Write-Host " [OK]" -ForegroundColor Green
                     Write-Host "  'python' shortcut was not created - run Python with:  uv run python" -ForegroundColor DarkGray
                 }
+                if ($certVar) {
+                    Write-Host "  Your network inspects HTTPS (company certificate) - set $certVar=1 so uv trusts it from now on." -ForegroundColor DarkGray
+                }
             } else {
-                Write-Host " [FAILED] exit $LASTEXITCODE" -ForegroundColor Red
-                $failedPkgs += "Python via uv (exit $LASTEXITCODE)"
+                Write-Host " [FAILED] exit $($py.Exit)" -ForegroundColor Red
+                $failedPkgs += "Python via uv (exit $($py.Exit))"
                 $pyLog = Join-Path $env:TEMP 'omc-install-python-uv.log'
                 $pyOut | Out-File -FilePath $pyLog -Encoding utf8
                 Write-Host "    full log saved to: $pyLog" -ForegroundColor DarkGray
+                if ($pyOut -match $certPattern) {
+                    Write-Host "    HTTPS certificate was rejected (company network / proxy). Ask IT for the root" -ForegroundColor DarkGray
+                    Write-Host "    certificate, or see https://docs.astral.sh/uv/concepts/authentication/certificates/" -ForegroundColor DarkGray
+                }
             }
         }
     }
@@ -814,6 +902,7 @@ if ($selectedNpm) {
                 # this script fixes right after). On failure the key lines are shown below.
                 $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1 | Out-String
                 $out | Out-File -FilePath $nativeLog -Encoding utf8
+                $out2 = $null   # 아래 재시도 출력 - 이전 패키지의 값이 남지 않게 초기화.
 
                 # codex 에 표기 충돌(ASCII vs 한글)로 남은 옛 정션이 있으면 "Refusing to
                 # retarget junction" 으로 실패한다. standalone 을 정리하고 1회 재시도.
@@ -823,6 +912,20 @@ if ($selectedNpm) {
                     Remove-Item (Join-Path $env:LOCALAPPDATA 'Programs\OpenAI\Codex') -Recurse -Force -ErrorAction SilentlyContinue
                     $out2 = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1 | Out-String
                     $out2 | Out-File -FilePath $nativeLog -Encoding utf8 -Append
+                }
+
+                # 방금 받은 exe 를 백신·보안 프로그램이 검사하는 동안 파일이 잠겨, 설치기의.
+                # Move-Item 이 "being used by another process"(MoveFileInfoItemIOError) 로 실패할.
+                # 수 있다. 잠시 기다렸다 다시 돌리면 설치기가 미완성 release 를 감지해 재설치한다.
+                # (오류 문구는 OS 언어를 따르므로 언어와 무관한 오류 ID 로도 판별한다.)
+                $lockPattern = 'MoveFileInfoItemIOError|being used by another process|IOException'
+                $lastOut = if ($null -ne $out2) { $out2 } else { $out }
+                for ($try = 1; $try -le 2 -and -not (Test-Path $nativeBin); $try++) {
+                    if ($lastOut -notmatch $lockPattern) { break }
+                    Write-Host "  retry (a file was locked - often antivirus scanning the download)..." -ForegroundColor DarkGray
+                    Start-Sleep -Seconds (5 * $try)
+                    $lastOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1 | Out-String
+                    $lastOut | Out-File -FilePath $nativeLog -Encoding utf8 -Append
                 }
 
                 # 성공 판정은 exit code 가 아니라 실제 바이너리 존재로 한다 (네이티브 설치기가
