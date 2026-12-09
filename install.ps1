@@ -108,9 +108,9 @@ function Add-UserPath {
 }
 
 # ── winget 종료 크래시(0xC0000409) 대응 ──────────────────
-# 일부 PC(예: Windows Insider 26300 + winget 1.29.380)에서 winget 은 작업을 정상으로
+# 일부 PC(예: Windows Insider 26300 + winget 1.29.380)에서 winget 은 작업을 정상으로.
 # 끝낸 뒤 프로세스 종료 시점에 STATUS_STACK_BUFFER_OVERRUN(0xC0000409) 으로 크래시한다.
-# `winget --version` 조차 그렇다. 그러면 설치가 성공했는데도 exit code 만 보고 FAILED 로
+# `winget --version` 조차 그렇다. 그러면 설치가 성공했는데도 exit code 만 보고 FAILED 로.
 # 판정하게 된다. 이 코드를 받으면 winget 자신의 진단 로그로 실제 결과를 확인한다:
 #   성공  -> "Leaf command succeeded"
 #   실패  -> "Terminating context: 0x8a150014 ..." (진짜 winget 결과 코드)
@@ -139,7 +139,7 @@ function Resolve-WingetCrashExit {
 }
 
 # winget 을 실행하고 실제 결과 코드(Exit)와 출력(Output)을 돌려준다.
-# 고급 함수가 아니라 $args 를 쓰는 이유: `--id` 같은 인자를 PowerShell 매개변수로
+# 고급 함수가 아니라 $args 를 쓰는 이유: `--id` 같은 인자를 PowerShell 매개변수로.
 # 해석하지 않고 winget 에 그대로 넘기기 위해서다.
 function Invoke-Winget {
     $since = Get-Date
@@ -739,7 +739,7 @@ if ($uvPkg -and $uvPkg.On) {
             }
             $py = & $tryPython
 
-            # 회사망 SSL 검사(사내 루트 인증서) 환경: uv 는 기본적으로 자체 내장 인증서 목록만
+            # 회사망 SSL 검사(사내 루트 인증서) 환경: uv 는 기본적으로 자체 내장 인증서 목록만.
             # 믿어서 "invalid peer certificate: UnknownIssuer" 로 다운로드가 실패한다.
             # 사내 인증서가 들어 있는 Windows 인증서 저장소를 쓰도록 재시도한다.
             # 새 uv 는 UV_SYSTEM_CERTS, 구버전 uv 는 UV_NATIVE_TLS 만 안다.
@@ -902,7 +902,7 @@ if ($selectedNpm) {
                 # this script fixes right after). On failure the key lines are shown below.
                 $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1 | Out-String
                 $out | Out-File -FilePath $nativeLog -Encoding utf8
-                $out2 = $null   # 아래 재시도 출력 - 이전 패키지의 값이 남지 않게 초기화
+                $out2 = $null   # 아래 재시도 출력 - 이전 패키지의 값이 남지 않게 초기화.
 
                 # codex 에 표기 충돌(ASCII vs 한글)로 남은 옛 정션이 있으면 "Refusing to
                 # retarget junction" 으로 실패한다. standalone 을 정리하고 1회 재시도.
@@ -914,8 +914,8 @@ if ($selectedNpm) {
                     $out2 | Out-File -FilePath $nativeLog -Encoding utf8 -Append
                 }
 
-                # 방금 받은 exe 를 백신·보안 프로그램이 검사하는 동안 파일이 잠겨, 설치기의
-                # Move-Item 이 "being used by another process"(MoveFileInfoItemIOError) 로 실패할
+                # 방금 받은 exe 를 백신·보안 프로그램이 검사하는 동안 파일이 잠겨, 설치기의.
+                # Move-Item 이 "being used by another process"(MoveFileInfoItemIOError) 로 실패할.
                 # 수 있다. 잠시 기다렸다 다시 돌리면 설치기가 미완성 release 를 감지해 재설치한다.
                 # (오류 문구는 OS 언어를 따르므로 언어와 무관한 오류 ID 로도 판별한다.)
                 $lockPattern = 'MoveFileInfoItemIOError|being used by another process|IOException'
