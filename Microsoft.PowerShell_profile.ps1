@@ -41,6 +41,8 @@ $_rawPath = {
 }
 $_regPath = (& $_rawPath ([Microsoft.Win32.Registry]::LocalMachine) 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment') +
             ';' + (& $_rawPath ([Microsoft.Win32.Registry]::CurrentUser) 'Environment')
+# PATH 값에 줄바꿈·탭이 섞여 있으면 캐시 첫 줄(탭 구분 주석)이 쪼개져 구문 오류가 나므로 공백으로 바꾼다.
+$_regPath = $_regPath -replace '[\r\n\t]+', ' '
 # 설치 전에 열린 셸은 PATH 가 옛날 그대로라 새로 설치된 도구를 실행하지 못한다. 레지스트리
 # PATH 에는 있는데 이 셸에 빠진 항목만 "뒤에" 붙인다 (기존 순서·우선순위는 그대로).
 $_have = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

@@ -10,6 +10,9 @@
 [BACKLOG.md](BACKLOG.md)에 있습니다.
 
 ### Fixed (설치 후 실제 PC에서 발견)
+- **PATH에 줄바꿈이 섞인 PC에서 새 터미널마다 구문 오류가 나던 문제 (Windows)** — 사용자 PATH에
+  `C:\Program<줄바꿈>Files\Git\cmd` 같은 깨진 항목이 있으면, PATH 원문을 적는 프로필 캐시 첫 줄의
+  주석이 여러 줄로 쪼개져 뒷부분이 코드로 실행됐다. 이제 줄바꿈·탭을 공백으로 바꾼 뒤 기록한다.
 - **winget이 종료 시 크래시해 설치 성공을 전부 FAILED로 표시하던 문제 (Windows)** — 일부 PC
   (Windows Insider 26300 + winget 1.29/1.30)에서 winget은 작업을 정상으로 끝낸 뒤 종료하면서
   `0xC0000409`로 크래시한다(`winget --version`조차). 그래서 Node·Git 등이 실제로는 설치됐는데
